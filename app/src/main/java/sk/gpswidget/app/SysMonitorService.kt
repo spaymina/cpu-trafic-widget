@@ -191,7 +191,7 @@ class SysMonitorService : Service() {
         views.setTextViewText(R.id.txt_up, "↑ ${formatSpeed(up)}")
         views.setImageViewBitmap(R.id.img_cpu_graph, bmp)
 
-        manager.partiallyUpdateAppWidget(ids, views)
+        manager.updateAppWidget(ids, views)
     }
 
     override fun onDestroy() {
