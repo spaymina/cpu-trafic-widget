@@ -30,12 +30,13 @@
     </FrameLayout>
 
     <!-- ODDELOVACIA ČIARA -->
-    <View
+    <TextView
         android:layout_width="1dp"
         android:layout_height="match_parent"
         android:layout_marginLeft="8dp"
         android:layout_marginRight="8dp"
         android:background="#33FFFFFF" />
+
 
     <!-- PRAVÁ ČASŤ: TEPLOTA + SIEŤ (DOWN/UP) -->
     <LinearLayout
