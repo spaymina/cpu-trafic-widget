@@ -260,13 +260,6 @@ class SysMonitorService : Service() {
             manager.partiallyUpdateAppWidget(ids, views)
         }
     }
-
-    override fun onDestroy() {
-        isRunning = false
-        removeOverlayWindow()
-        try {
-            suOut?.writeBytes("exit\n")
-            suProcess?.destroy()
     override fun onDestroy() {
         isRunning = false
         removeOverlayWindow()
@@ -279,3 +272,4 @@ class SysMonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+
