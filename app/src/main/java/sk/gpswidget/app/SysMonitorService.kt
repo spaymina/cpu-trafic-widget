@@ -7,21 +7,25 @@ import android.app.Service
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
 import android.net.TrafficStats
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.text.Spannable
-import android.text.SpannableString
-import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
 import java.io.BufferedReader
@@ -142,11 +146,9 @@ class SysMonitorService : Service() {
     }
 
     private fun closeSuShell() {
-        try {
-            suOut?.writeBytes("exit\n")
-            suOut?.flush()
-            suProcess?.destroy()
-        } catch (_: Exception) {}
+        try { suProcess?.destroy() } catch (_: Exception) {}
+        try { suOut?.close() } catch (_: Exception) {}
+        try { suIn?.close() } catch (_: Exception) {}
         suOut = null
         suIn = null
         suProcess = null
@@ -154,6 +156,7 @@ class SysMonitorService : Service() {
 
     private fun startLoop() {
         thread {
+            var tick = 0
             while (isRunning) {
                 if (suProcess == null && !openSuShell()) {
                     try { Thread.sleep(2000L) } catch (_: Exception) {}
@@ -185,67 +188,97 @@ class SysMonitorService : Service() {
 
                         cpuHistory.removeFirst()
                         cpuHistory.addLast(cpuPct)
-                        val eqText = buildEqualizerText(cpuHistory.toList())
+                        val snapshot = cpuHistory.toList()
 
-                        handler.post {
-                            updateViews(cpuPct, tempC, downBps, upBps, eqText)
+                        if (overlayView != null) {
+                            val ovBmp = drawEqualizerBitmap(snapshot, 360, 140)
+                            handler.post {
+                                updateOverlayView(cpuPct, tempC, downBps, upBps, ovBmp)
+                            }
                         }
 
+                        // Widget na ploche aktualizujeme každých 500 ms (2x za sekundu)
+                        if (tick % 2 == 0) {
+                            val wBmp = drawEqualizerBitmap(snapshot, 180, 70)
+                            val fullUpdate = (tick % 20 == 0) // každých 5s plný refresh proti zatuhnutiu
+                            handler.post {
+                                updateAppWidget(cpuPct, tempC, downBps, upBps, wBmp, fullUpdate)
+                            }
+                        }
+
+                        tick++
                         val sleepMs = (250L - (System.currentTimeMillis() - now)).coerceAtLeast(20L)
                         Thread.sleep(sleepMs)
                     }
                 } catch (_: Exception) {
                     closeSuShell()
                     if (isRunning) {
-                        try { Thread.sleep(2000L) } catch (_: Exception) {}
+                        try { Thread.sleep(1500L) } catch (_: Exception) {}
                     }
                 }
             }
             closeSuShell()
         }
     }
-    private fun buildEqualizerText(values: List<Int>): SpannableString {
-        val rows = 8
-        val sb = StringBuilder()
+    private fun drawEqualizerBitmap(values: List<Int>, width: Int, height: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        if (values.size < 2) return bmp
 
-        for (row in (rows - 1) downTo 0) {
-            for (i in values.indices) {
-                sb.append(":")
+        val topPad = if (height >= 100) 26f else 14f
+        val drawHeight = height - topPad
+        val stepX = width.toFloat() / (values.size - 1)
+
+        val linePath = android.graphics.Path()
+        val fillPath = android.graphics.Path()
+
+        for (i in values.indices) {
+            val pct = values[i].coerceIn(1, 100)
+            val x = i * stepX
+            val y = height - (pct / 100f) * drawHeight
+
+            if (i == 0) {
+                linePath.moveTo(x, y)
+                fillPath.moveTo(x, height.toFloat())
+                fillPath.lineTo(x, y)
+            } else {
+                linePath.lineTo(x, y)
+                fillPath.lineTo(x, y)
             }
-            if (row > 0) sb.append("\n")
-        }
-
-        val spannable = SpannableString(sb.toString())
-        val cols = values.size
-        val lineLength = cols + 1
-
-        val colorOff = Color.parseColor("#25FFFFFF")
-        val colorLow = Color.parseColor("#0284C7")
-        val colorMid = Color.parseColor("#38BDF8")
-        val colorHigh = Color.parseColor("#F43F5E")
-
-        for (row in (rows - 1) downTo 0) {
-            val visualRow = (rows - 1) - row
-            val threshold = ((row + 1) * 100) / rows
-
-            val rowColor = when {
-                row >= rows - 2 -> colorHigh
-                row >= rows / 2 -> colorMid
-                else -> colorLow
-            }
-
-            for (col in 0 until cols) {
-                val idx = visualRow * lineLength + col
-                val isLit = values[col] >= threshold || (row == 0 && values[col] > 0)
-                spannable.setSpan(
-                    ForegroundColorSpan(if (isLit) rowColor else colorOff),
-                    idx,
-                    idx + 1,
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
+            if (i == values.size - 1) {
+                fillPath.lineTo(x, height.toFloat())
+                fillPath.close()
             }
         }
-        return spannable
+
+        // 1. Jemný priesvitný tieň pod vláskom
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            shader = LinearGradient(
+                0f, topPad, 0f, height.toFloat(),
+                intArrayOf(Color.parseColor("#4438BDF8"), Color.TRANSPARENT),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawPath(fillPath, fillPaint)
+
+        // 2. Samotný tenučký vlások (1.5 px)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = if (width >= 300) 2.2f else 1.4f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            shader = LinearGradient(
+                0f, height.toFloat(), 0f, topPad,
+                intArrayOf(Color.parseColor("#0284C7"), Color.parseColor("#38BDF8"), Color.parseColor("#F43F5E")),
+                floatArrayOf(0f, 0.7f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawPath(linePath, linePaint)
+
+        return bmp
     }
 
     private fun calcCpu(line: String): Int {
@@ -274,7 +307,7 @@ class SysMonitorService : Service() {
         }
     }
 
-    private fun updateViews(cpu: Int, temp: Int, down: Long, up: Long, eqText: SpannableString) {
+    private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long, bmp: Bitmap) {
         val tempText = if (temp > 0) "$temp °C" else "-- °C"
         val downText = "↓ ${formatSpeed(down)}"
         val upText = "↑ ${formatSpeed(up)}"
@@ -284,18 +317,29 @@ class SysMonitorService : Service() {
             v.findViewById<TextView>(R.id.txt_temp)?.text = tempText
             v.findViewById<TextView>(R.id.txt_down)?.text = downText
             v.findViewById<TextView>(R.id.txt_up)?.text = upText
-            v.findViewById<TextView>(R.id.txt_cpu_graph)?.text = eqText
+            v.findViewById<ImageView>(R.id.img_cpu_graph)?.setImageBitmap(bmp)
         }
+    }
 
+    private fun updateAppWidget(cpu: Int, temp: Int, down: Long, up: Long, bmp: Bitmap, fullUpdate: Boolean) {
         val manager = AppWidgetManager.getInstance(this)
         val ids = manager.getAppWidgetIds(ComponentName(this, SysWidgetProvider::class.java))
-        if (ids.isNotEmpty()) {
-            val views = RemoteViews(packageName, R.layout.sys_widget_layout)
-            views.setTextViewText(R.id.txt_cpu, "CPU $cpu%")
-            views.setTextViewText(R.id.txt_temp, tempText)
-            views.setTextViewText(R.id.txt_down, downText)
-            views.setTextViewText(R.id.txt_up, upText)
-            views.setTextViewText(R.id.txt_cpu_graph, eqText)
+        if (ids.isEmpty()) return
+
+        val tempText = if (temp > 0) "$temp °C" else "-- °C"
+        val downText = "↓ ${formatSpeed(down)}"
+        val upText = "↑ ${formatSpeed(up)}"
+
+        val views = RemoteViews(packageName, R.layout.sys_widget_layout)
+        views.setTextViewText(R.id.txt_cpu, "CPU $cpu%")
+        views.setTextViewText(R.id.txt_temp, tempText)
+        views.setTextViewText(R.id.txt_down, downText)
+        views.setTextViewText(R.id.txt_up, upText)
+        views.setImageViewBitmap(R.id.img_cpu_graph, bmp)
+
+        if (fullUpdate) {
+            manager.updateAppWidget(ids, views)
+        } else {
             manager.partiallyUpdateAppWidget(ids, views)
         }
     }
