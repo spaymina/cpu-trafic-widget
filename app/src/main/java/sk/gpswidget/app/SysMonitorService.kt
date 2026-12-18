@@ -220,64 +220,34 @@ class SysMonitorService : Service() {
             closeSuShell()
         }
     }
+
     private fun drawEqualizerBitmap(values: List<Int>, width: Int, height: Int): Bitmap {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        if (values.size < 2) return bmp
 
-        val topPad = if (height >= 100) 26f else 14f
-        val drawHeight = height - topPad
-        val stepX = width.toFloat() / (values.size - 1)
-
-        val linePath = android.graphics.Path()
-        val fillPath = android.graphics.Path()
-
-        for (i in values.indices) {
-            val pct = values[i].coerceIn(1, 100)
-            val x = i * stepX
-            val y = height - (pct / 100f) * drawHeight
-
-            if (i == 0) {
-                linePath.moveTo(x, y)
-                fillPath.moveTo(x, height.toFloat())
-                fillPath.lineTo(x, y)
-            } else {
-                linePath.lineTo(x, y)
-                fillPath.lineTo(x, y)
-            }
-            if (i == values.size - 1) {
-                fillPath.lineTo(x, height.toFloat())
-                fillPath.close()
-            }
-        }
-
-        // 1. Jemný priesvitný tieň pod vláskom
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            shader = LinearGradient(
-                0f, topPad, 0f, height.toFloat(),
-                intArrayOf(Color.parseColor("#4438BDF8"), Color.TRANSPARENT),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawPath(fillPath, fillPaint)
-
-        // 2. Samotný tenučký vlások (1.5 px)
-        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = if (width >= 300) 2.2f else 1.4f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = if (width >= 300) 2f else 1.2f
             strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
             shader = LinearGradient(
-                0f, height.toFloat(), 0f, topPad,
+                0f, height.toFloat(), 0f, 0f,
                 intArrayOf(Color.parseColor("#0284C7"), Color.parseColor("#38BDF8"), Color.parseColor("#F43F5E")),
                 floatArrayOf(0f, 0.7f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawPath(linePath, linePaint)
 
+        val count = values.size
+        val stepX = width.toFloat() / count
+        val topPad = if (height >= 100) 24f else 12f
+
+        for (i in 0 until count) {
+            val pct = values[i].coerceIn(2, 100)
+            val barHeight = (pct / 100f) * (height - topPad)
+            val x = i * stepX + (stepX / 2f)
+            val top = height - barHeight
+
+            canvas.drawLine(x, height.toFloat(), x, top, paint)
+        }
         return bmp
     }
 
