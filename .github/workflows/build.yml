@@ -33,3 +33,11 @@ jobs:
           name: sysmon-debug
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Publish APK Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build
+          files: app/build/outputs/apk/debug/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
