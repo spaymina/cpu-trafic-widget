@@ -307,12 +307,9 @@ class SysMonitorService : Service() {
         views.setTextViewText(R.id.txt_up, upText)
         views.setImageViewBitmap(R.id.img_cpu_graph, bmp)
 
-        if (fullUpdate) {
-            manager.updateAppWidget(ids, views)
-        } else {
-            manager.partiallyUpdateAppWidget(ids, views)
-        }
+        manager.updateAppWidget(ids, views)
     }
+
 
     override fun onDestroy() {
         isRunning = false
