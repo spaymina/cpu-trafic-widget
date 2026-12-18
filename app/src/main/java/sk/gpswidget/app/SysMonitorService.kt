@@ -310,7 +310,6 @@ class SysMonitorService : Service() {
         manager.updateAppWidget(ids, views)
     }
 
-
     override fun onDestroy() {
         isRunning = false
         removeOverlayWindow()
