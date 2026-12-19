@@ -27,17 +27,20 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
+      - name: Rename APK
+        run: mv app/build/outputs/apk/debug/*.apk app/build/outputs/apk/debug/cpu-trafic.apk
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sysmon-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: brightness-wifi
+          path: app/build/outputs/apk/debug/cpu-trafic.apk
 
       - name: Publish APK Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: Latest Build
-          files: app/build/outputs/apk/debug/*.apk
+          files: app/build/outputs/apk/debug/cpu-trafic.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
