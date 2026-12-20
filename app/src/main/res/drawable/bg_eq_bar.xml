@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+<layer-list xmlns:android="http://android.com">
+    <!-- Úplne priehľadné pozadie -->
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
-            <corners android:radius="2dp" />
-            <solid android:color="#1AFFFFFF" />
+            <solid android:color="#00000000" />
         </shape>
     </item>
 
+    <!-- Aktívny vláskový stĺpček -->
     <item android:id="@android:id/progress">
         <clip
             android:clipOrientation="vertical"
             android:gravity="bottom">
             <shape android:shape="rectangle">
-                <corners android:radius="2dp" />
                 <gradient
                     android:angle="90"
                     android:centerColor="#38BDF8"
