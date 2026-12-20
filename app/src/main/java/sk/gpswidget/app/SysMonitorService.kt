@@ -7,7 +7,15 @@ import android.app.Service
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.Shader
 import android.net.TrafficStats
 import android.os.Build
 import android.os.Handler
@@ -18,7 +26,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
-import android.widget.ProgressBar
+import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
 import java.io.BufferedReader
@@ -48,18 +56,38 @@ class SysMonitorService : Service() {
     private var prevTxBytes = 0L
     private var prevTimeMs = 0L
 
-    private val barIds = intArrayOf(
-        R.id.bar_0, R.id.bar_1, R.id.bar_2, R.id.bar_3,
-        R.id.bar_4, R.id.bar_5, R.id.bar_6, R.id.bar_7,
-        R.id.bar_8, R.id.bar_9, R.id.bar_10, R.id.bar_11,
-        R.id.bar_12, R.id.bar_13, R.id.bar_14, R.id.bar_15,
-        R.id.bar_16, R.id.bar_17, R.id.bar_18, R.id.bar_19,
-        R.id.bar_20, R.id.bar_21, R.id.bar_22, R.id.bar_23,
-        R.id.bar_24, R.id.bar_25, R.id.bar_26, R.id.bar_27,
-        R.id.bar_28, R.id.bar_29, R.id.bar_30
-    )
+    // 28 bodov histórie pre plynulú vlniacu sa stužku
+    private val historySize = 28
+    private val cpuHistory = LinkedList<Int>().apply { repeat(historySize) { add(2) } }
 
-    private val cpuHistory = LinkedList<Int>().apply { repeat(31) { add(2) } }
+    // Pre-alokovaná bitmapa a Path (nulová záťaž RAM)
+    private val widgetBitmap = Bitmap.createBitmap(600, 200, Bitmap.Config.ARGB_8888)
+    private val widgetCanvas = Canvas(widgetBitmap)
+    private val graphPath = Path()
+    private val fillPath = Path()
+
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        shader = LinearGradient(
+            0f, 200f, 0f, 0f,
+            intArrayOf(Color.parseColor("#0284C7"), Color.parseColor("#38BDF8"), Color.parseColor("#F43F5E")),
+            floatArrayOf(0f, 0.7f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        shader = LinearGradient(
+            0f, 0f, 0f, 200f,
+            intArrayOf(Color.parseColor("#5538BDF8"), Color.parseColor("#000284C7")),
+            null,
+            Shader.TileMode.CLAMP
+        )
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
@@ -159,7 +187,6 @@ class SysMonitorService : Service() {
         suIn = null
         suProcess = null
     }
-
     private fun startLoop() {
         workerThread = thread {
             var tick = 0
@@ -215,16 +242,17 @@ class SysMonitorService : Service() {
                         prevTimeMs = now
 
                         cpuHistory.removeFirst()
-                        cpuHistory.addLast(cpuPct.coerceIn(4, 100))
-                        val snapshot = cpuHistory.toIntArray()
+                        cpuHistory.addLast(cpuPct)
+                        val snapshot = cpuHistory.toList()
 
                         val fullUpdate = (tick % 40 == 0)
 
                         handler.post {
+                            renderRibbonToReusableBitmap(snapshot)
                             if (overlayView != null) {
-                                updateOverlayView(cpuPct, tempC, downBps, upBps, snapshot)
+                                updateOverlayView(cpuPct, tempC, downBps, upBps)
                             }
-                            updateAppWidget(cpuPct, tempC, downBps, upBps, snapshot, fullUpdate)
+                            updateAppWidget(cpuPct, tempC, downBps, upBps, fullUpdate)
                         }
 
                         tick++
@@ -240,6 +268,48 @@ class SysMonitorService : Service() {
             }
             closeSuShell()
         }
+    }
+
+    private fun renderRibbonToReusableBitmap(values: List<Int>) {
+        widgetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        if (values.size < 2) return
+
+        val width = widgetBitmap.width.toFloat()
+        val height = widgetBitmap.height.toFloat()
+        val topPad = 28f
+        val bottomPad = 6f
+        val usableHeight = height - topPad - bottomPad
+        val stepX = width / (values.size - 1)
+
+        graphPath.reset()
+        fillPath.reset()
+
+        fun getY(index: Int): Float {
+            val pct = values[index].coerceIn(0, 100)
+            return (height - bottomPad) - (pct / 100f) * usableHeight
+        }
+
+        var prevX = 0f
+        var prevY = getY(0)
+        graphPath.moveTo(prevX, prevY)
+        fillPath.moveTo(0f, height)
+        fillPath.lineTo(prevX, prevY)
+
+        for (i in 1 until values.size) {
+            val currX = i * stepX
+            val currY = getY(i)
+            val midX = (prevX + currX) / 2f
+            graphPath.cubicTo(midX, prevY, midX, currY, currX, currY)
+            fillPath.cubicTo(midX, prevY, midX, currY, currX, currY)
+            prevX = currX
+            prevY = currY
+        }
+
+        fillPath.lineTo(width, height)
+        fillPath.close()
+
+        widgetCanvas.drawPath(fillPath, fillPaint)
+        widgetCanvas.drawPath(graphPath, linePaint)
     }
 
     private fun calcCpu(line: String): Int {
@@ -267,7 +337,8 @@ class SysMonitorService : Service() {
             else -> "$bytesPerSec B/s"
         }
     }
-    private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long, values: IntArray) {
+
+    private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long) {
         val tempText = if (temp > 0) "$temp °C" else "-- °C"
         val downText = "↓ ${formatSpeed(down)}"
         val upText = "↑ ${formatSpeed(up)}"
@@ -277,13 +348,11 @@ class SysMonitorService : Service() {
             v.findViewById<TextView>(R.id.txt_temp)?.text = tempText
             v.findViewById<TextView>(R.id.txt_down)?.text = downText
             v.findViewById<TextView>(R.id.txt_up)?.text = upText
-            for (i in barIds.indices) {
-                v.findViewById<ProgressBar>(barIds[i])?.progress = values[i]
-            }
+            v.findViewById<ImageView>(R.id.img_cpu_graph)?.setImageBitmap(widgetBitmap)
         }
     }
 
-    private fun updateAppWidget(cpu: Int, temp: Int, down: Long, up: Long, values: IntArray, fullUpdate: Boolean) {
+    private fun updateAppWidget(cpu: Int, temp: Int, down: Long, up: Long, fullUpdate: Boolean) {
         val manager = AppWidgetManager.getInstance(this)
         val ids = manager.getAppWidgetIds(ComponentName(this, SysWidgetProvider::class.java))
         if (ids.isEmpty()) return
@@ -297,10 +366,7 @@ class SysMonitorService : Service() {
         views.setTextViewText(R.id.txt_temp, tempText)
         views.setTextViewText(R.id.txt_down, downText)
         views.setTextViewText(R.id.txt_up, upText)
-
-        for (i in barIds.indices) {
-            views.setProgressBar(barIds[i], 100, values[i], false)
-        }
+        views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
 
         if (fullUpdate) {
             manager.updateAppWidget(ids, views)
