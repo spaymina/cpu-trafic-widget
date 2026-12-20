@@ -52,10 +52,14 @@ class SysMonitorService : Service() {
         R.id.bar_0, R.id.bar_1, R.id.bar_2, R.id.bar_3,
         R.id.bar_4, R.id.bar_5, R.id.bar_6, R.id.bar_7,
         R.id.bar_8, R.id.bar_9, R.id.bar_10, R.id.bar_11,
-        R.id.bar_12, R.id.bar_13, R.id.bar_14, R.id.bar_15
+        R.id.bar_12, R.id.bar_13, R.id.bar_14, R.id.bar_15,
+        R.id.bar_16, R.id.bar_17, R.id.bar_18, R.id.bar_19,
+        R.id.bar_20, R.id.bar_21, R.id.bar_22, R.id.bar_23,
+        R.id.bar_24, R.id.bar_25, R.id.bar_26, R.id.bar_27,
+        R.id.bar_28, R.id.bar_29, R.id.bar_30
     )
 
-    private val cpuHistory = LinkedList<Int>().apply { repeat(16) { add(4) } }
+    private val cpuHistory = LinkedList<Int>().apply { repeat(31) { add(2) } }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
