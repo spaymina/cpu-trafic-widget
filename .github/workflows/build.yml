@@ -30,20 +30,25 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
+      - name: Get Timestamp
+        id: date
+        run: echo "timestamp=$(TZ='Europe/Bratislava' date +'%Y-%m-%d_%H-%M')" >> $GITHUB_OUTPUT
+
       - name: Rename APK
-        run: mv app/build/outputs/apk/debug/*.apk app/build/outputs/apk/debug/cpu-trafic.apk
+        run: mv app/build/outputs/apk/debug/*.apk "app/build/outputs/apk/debug/CPU_Trafic_widget_${{ steps.date.outputs.timestamp }}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: cpu-trafic-widget
-          path: app/build/outputs/apk/debug/cpu-trafic.apk
+          name: "CPU Trafic widget ${{ steps.date.outputs.timestamp }}"
+          path: "app/build/outputs/apk/debug/CPU_Trafic_widget_${{ steps.date.outputs.timestamp }}.apk"
 
       - name: Publish APK Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest Build
-          files: app/build/outputs/apk/debug/cpu-trafic.apk
+          name: "CPU Trafic widget ${{ steps.date.outputs.timestamp }}"
+          files: "app/build/outputs/apk/debug/CPU_Trafic_widget_${{ steps.date.outputs.timestamp }}.apk"
+          prune: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
