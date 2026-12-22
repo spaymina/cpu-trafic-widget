@@ -5,8 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -21,6 +24,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -29,6 +33,7 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
+import android.widget.Toast
 import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.InputStreamReader
@@ -41,6 +46,8 @@ class SysMonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     @Volatile
     private var isRunning = false
+    @Volatile
+    private var forceShellReset = false
     private var workerThread: Thread? = null
 
     private var suProcess: Process? = null
@@ -56,11 +63,9 @@ class SysMonitorService : Service() {
     private var prevTxBytes = 0L
     private var prevTimeMs = 0L
 
-    // 28 bodov histórie pre plynulú vlniacu sa stužku
     private val historySize = 28
     private val cpuHistory = LinkedList<Int>().apply { repeat(historySize) { add(2) } }
 
-    // Pre-alokovaná bitmapa a Path (nulová záťaž RAM)
     private val widgetBitmap = Bitmap.createBitmap(600, 200, Bitmap.Config.ARGB_8888)
     private val widgetCanvas = Canvas(widgetBitmap)
     private val graphPath = Path()
@@ -89,6 +94,23 @@ class SysMonitorService : Service() {
         )
     }
 
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_ON || intent?.action == Intent.ACTION_USER_PRESENT) {
+                resetShellAndRestartLoop()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        registerReceiver(screenReceiver, filter)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
 
@@ -97,14 +119,37 @@ class SysMonitorService : Service() {
             if (enableOverlay) showOverlayWindow() else removeOverlayWindow()
         }
 
-        if (!isRunning || workerThread?.isAlive != true) {
-            isRunning = true
-            prevRxBytes = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-            prevTxBytes = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-            prevTimeMs = System.currentTimeMillis()
-            startLoop()
+        val isForceReset = intent?.getBooleanExtra("force_reset", false) == true
+        if (isForceReset) {
+            Toast.makeText(this, "Obnovujem CPU monitor...", Toast.LENGTH_SHORT).show()
+            resetShellAndRestartLoop()
+        } else if (!isRunning || workerThread?.isAlive != true) {
+            startWorker()
         }
+
         return START_STICKY
+    }
+
+    private fun resetShellAndRestartLoop() {
+        forceShellReset = true
+        closeSuShell()
+        if (!isRunning || workerThread?.isAlive != true) {
+            startWorker()
+        }
+    }
+
+    private fun startWorker() {
+        isRunning = true
+        forceShellReset = false
+        prevRxBytes = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
+        prevTxBytes = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+        prevTimeMs = System.currentTimeMillis()
+        startLoop()
+    }
+
+    private fun isScreenOn(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isInteractive
     }
 
     private fun showOverlayWindow() {
@@ -180,26 +225,35 @@ class SysMonitorService : Service() {
     }
 
     private fun closeSuShell() {
-        try { suProcess?.destroy() } catch (_: Exception) {}
         try { suOut?.close() } catch (_: Exception) {}
         try { suIn?.close() } catch (_: Exception) {}
+        try { suProcess?.destroyForcibly() } catch (_: Exception) {}
         suOut = null
         suIn = null
         suProcess = null
     }
+
     private fun startLoop() {
         workerThread = thread {
             var tick = 0
             val cmd = "head -n 1 /proc/stat; cat /sys/class/thermal/thermal_zone[0-3]/temp 2>/dev/null; echo ---END---\n"
 
             while (isRunning) {
-                if (suProcess == null && !openSuShell()) {
-                    try { Thread.sleep(2000L) } catch (_: Exception) {}
+                if (!isScreenOn()) {
+                    try { Thread.sleep(1000L) } catch (_: Exception) {}
                     continue
                 }
 
+                if (forceShellReset || suProcess == null) {
+                    forceShellReset = false
+                    if (!openSuShell()) {
+                        try { Thread.sleep(2000L) } catch (_: Exception) {}
+                        continue
+                    }
+                }
+
                 try {
-                    while (isRunning) {
+                    while (isRunning && !forceShellReset && isScreenOn()) {
                         val now = System.currentTimeMillis()
 
                         suOut?.writeBytes(cmd)
@@ -262,7 +316,7 @@ class SysMonitorService : Service() {
                 } catch (_: Exception) {
                     closeSuShell()
                     if (isRunning) {
-                        try { Thread.sleep(1500L) } catch (_: Exception) {}
+                        try { Thread.sleep(1000L) } catch (_: Exception) {}
                     }
                 }
             }
@@ -369,6 +423,7 @@ class SysMonitorService : Service() {
         views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
 
         if (fullUpdate) {
+            SysWidgetProvider.attachClickRefresh(this, views)
             manager.updateAppWidget(ids, views)
         } else {
             manager.partiallyUpdateAppWidget(ids, views)
@@ -377,6 +432,7 @@ class SysMonitorService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         removeOverlayWindow()
         closeSuShell()
         super.onDestroy()
