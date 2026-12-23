@@ -57,6 +57,6 @@ jobs:
       - name: Keep only last 5 workflow runs
         if: always()
         run: |
-          gh run list --workflow="build.yml" --json databaseId --jq '.[5:][].databaseId' | xargs -r -n1 gh run delete
+          gh run list --workflow="${{ github.workflow }}" --limit 200 --json databaseId --jq '.[5:][].databaseId' | xargs -r -n1 gh run delete
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
