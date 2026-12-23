@@ -48,6 +48,8 @@ class SysMonitorService : Service() {
     private var isRunning = false
     @Volatile
     private var forceShellReset = false
+    @Volatile
+    private var forceFullUpdate = false
     private var workerThread: Thread? = null
 
     private var suProcess: Process? = null
@@ -132,6 +134,18 @@ class SysMonitorService : Service() {
 
     private fun resetShellAndRestartLoop() {
         forceShellReset = true
+        forceFullUpdate = true
+
+        synchronized(cpuHistory) {
+            cpuHistory.clear()
+            repeat(historySize) { cpuHistory.add(2) }
+        }
+        prevTotal = 0L
+        prevIdle = 0L
+        prevRxBytes = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
+        prevTxBytes = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+        prevTimeMs = System.currentTimeMillis()
+
         closeSuShell()
         if (!isRunning || workerThread?.isAlive != true) {
             startWorker()
@@ -232,7 +246,6 @@ class SysMonitorService : Service() {
         suIn = null
         suProcess = null
     }
-
     private fun startLoop() {
         workerThread = thread {
             var tick = 0
@@ -295,11 +308,14 @@ class SysMonitorService : Service() {
                         if (txNow >= 0) prevTxBytes = txNow
                         prevTimeMs = now
 
-                        cpuHistory.removeFirst()
-                        cpuHistory.addLast(cpuPct)
-                        val snapshot = cpuHistory.toList()
+                        val snapshot = synchronized(cpuHistory) {
+                            cpuHistory.removeFirst()
+                            cpuHistory.addLast(cpuPct)
+                            cpuHistory.toList()
+                        }
 
-                        val fullUpdate = (tick % 40 == 0)
+                        val fullUpdate = (tick % 40 == 0) || forceFullUpdate
+                        if (forceFullUpdate) forceFullUpdate = false
 
                         handler.post {
                             renderRibbonToReusableBitmap(snapshot)
