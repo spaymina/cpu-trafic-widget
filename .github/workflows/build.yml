@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build:
@@ -55,9 +56,7 @@ jobs:
 
       - name: Keep only last 5 workflow runs
         if: always()
-        uses: Mattraks/delete-workflow-runs@v2
-        with:
-          token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          retain_days: 0
-          keep_minimum_runs: 5
+        run: |
+          gh run list --workflow="build.yml" --json databaseId --jq '.[5:][].databaseId' | xargs -r -n1 gh run delete
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
