@@ -1,5 +1,6 @@
 package sk.gpswidget.app
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -28,6 +29,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.ImageView
@@ -36,6 +38,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.BufferedReader
 import java.io.DataOutputStream
+import java.io.File
 import java.io.InputStreamReader
 import java.util.LinkedList
 import java.util.Locale
@@ -58,6 +61,7 @@ class SysMonitorService : Service() {
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
 
     private var prevIdle = 0L
     private var prevTotal = 0L
@@ -110,7 +114,11 @@ class SysMonitorService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
-        registerReceiver(screenReceiver, filter)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, filter)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -118,7 +126,19 @@ class SysMonitorService : Service() {
 
         if (intent?.hasExtra("overlay") == true) {
             val enableOverlay = intent.getBooleanExtra("overlay", false)
-            if (enableOverlay) showOverlayWindow() else removeOverlayWindow()
+            if (enableOverlay) {
+                val pos = intent.getStringExtra("pos") ?: "bottom_left"
+                val customX = intent.getIntExtra("x", 24)
+                val customY = intent.getIntExtra("y", 24)
+                showOverlayWindow(pos, customX, customY)
+            } else {
+                removeOverlayWindow()
+            }
+        } else if (intent?.hasExtra("pos") == true && overlayView != null) {
+            val pos = intent.getStringExtra("pos") ?: "bottom_left"
+            val customX = intent.getIntExtra("x", 24)
+            val customY = intent.getIntExtra("y", 24)
+            updateOverlayPosition(pos, customX, customY)
         }
 
         val isForceReset = intent?.getBooleanExtra("force_reset", false) == true
@@ -142,8 +162,8 @@ class SysMonitorService : Service() {
         }
         prevTotal = 0L
         prevIdle = 0L
-        prevRxBytes = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-        prevTxBytes = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+        prevRxBytes = 0L
+        prevTxBytes = 0L
         prevTimeMs = System.currentTimeMillis()
 
         closeSuShell()
@@ -155,8 +175,8 @@ class SysMonitorService : Service() {
     private fun startWorker() {
         isRunning = true
         forceShellReset = false
-        prevRxBytes = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-        prevTxBytes = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+        prevRxBytes = 0L
+        prevTxBytes = 0L
         prevTimeMs = System.currentTimeMillis()
         startLoop()
     }
@@ -166,12 +186,36 @@ class SysMonitorService : Service() {
         return pm.isInteractive
     }
 
-    private fun showOverlayWindow() {
-        if (overlayView != null) return
+    private fun resolveGravity(pos: String): Int {
+        return when (pos.lowercase(Locale.ROOT)) {
+            "top_right", "tr" -> Gravity.TOP or Gravity.END
+            "top_left", "tl" -> Gravity.TOP or Gravity.START
+            "bottom_right", "br" -> Gravity.BOTTOM or Gravity.END
+            else -> Gravity.BOTTOM or Gravity.START
+        }
+    }
+
+    private fun updateOverlayPosition(pos: String, customX: Int, customY: Int) {
+        val view = overlayView ?: return
+        val params = overlayParams ?: return
+        params.gravity = resolveGravity(pos)
+        params.x = customX
+        params.y = customY
+        try {
+            windowManager?.updateViewLayout(view, params)
+        } catch (_: Exception) {}
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showOverlayWindow(pos: String = "bottom_left", customX: Int = 24, customY: Int = 24) {
+        if (overlayView != null) {
+            updateOverlayPosition(pos, customX, customY)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        overlayView = LayoutInflater.from(this).inflate(R.layout.sys_widget_layout, null).apply {
+        val view = LayoutInflater.from(this).inflate(R.layout.sys_widget_layout, null).apply {
             alpha = 0.85f
         }
 
@@ -187,272 +231,50 @@ class SysMonitorService : Service() {
             165,
             layoutFlag,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.START
-            x = 24
-            y = 24
+            gravity = resolveGravity(pos)
+            x = customX
+            y = customY
         }
 
-        windowManager?.addView(overlayView, params)
-    }
+        // Umožní plynulé presúvanie okna prstom po celej obrazovke
+        view.setOnTouchListener(object : View.OnTouchListener {
+            private var initialX = 0
+            private var initialY = 0
+            private var initialTouchX = 0f
+            private var initialTouchY = 0f
 
-    private fun removeOverlayWindow() {
-        overlayView?.let {
-            try { windowManager?.removeView(it) } catch (_: Exception) {}
-        }
-        overlayView = null
-    }
-
-    private fun startForegroundNotification() {
-        val channelId = "sys_monitor_channel"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "System Monitor", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
-        }
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channelId)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-        startForeground(
-            102,
-            builder.setContentTitle("System Monitor")
-                .setSmallIcon(android.R.drawable.ic_menu_info_details)
-                .build()
-        )
-    }
-
-    private fun openSuShell(): Boolean {
-        return try {
-            closeSuShell()
-            suProcess = Runtime.getRuntime().exec("su")
-            suOut = DataOutputStream(suProcess!!.outputStream)
-            suIn = BufferedReader(InputStreamReader(suProcess!!.inputStream))
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun closeSuShell() {
-        try { suOut?.close() } catch (_: Exception) {}
-        try { suIn?.close() } catch (_: Exception) {}
-        try { suProcess?.destroyForcibly() } catch (_: Exception) {}
-        suOut = null
-        suIn = null
-        suProcess = null
-    }
-    private fun startLoop() {
-        workerThread = thread {
-            var tick = 0
-            val cmd = "head -n 1 /proc/stat; cat /sys/class/thermal/thermal_zone[0-3]/temp 2>/dev/null; echo ---END---\n"
-
-            while (isRunning) {
-                if (!isScreenOn()) {
-                    try { Thread.sleep(1000L) } catch (_: Exception) {}
-                    continue
-                }
-
-                if (forceShellReset || suProcess == null) {
-                    forceShellReset = false
-                    if (!openSuShell()) {
-                        try { Thread.sleep(2000L) } catch (_: Exception) {}
-                        continue
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        // Pri prvom dotyku prepočítame súradnice na TOP|START, aby ťahanie fungovalo prirodzene
+                        if (params.gravity != (Gravity.TOP or Gravity.START)) {
+                            val loc = IntArray(2)
+                            v.getLocationOnScreen(loc)
+                            params.gravity = Gravity.TOP or Gravity.START
+                            params.x = loc[0]
+                            params.y = loc[1]
+                            try { windowManager?.updateViewLayout(v, params) } catch (_: Exception) {}
+                        }
+                        initialX = params.x
+                        initialY = params.y
+                        initialTouchX = event.rawX
+                        initialTouchY = event.rawY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        params.x = initialX + (event.rawX - initialTouchX).toInt()
+                        params.y = initialY + (event.rawY - initialTouchY).toInt()
+                        try { windowManager?.updateViewLayout(v, params) } catch (_: Exception) {}
+                        return true
                     }
                 }
-
-                try {
-                    while (isRunning && !forceShellReset && isScreenOn()) {
-                        val now = System.currentTimeMillis()
-
-                        suOut?.writeBytes(cmd)
-                        suOut?.flush()
-
-                        var statLine = ""
-                        var maxTempRaw = 0L
-
-                        while (true) {
-                            val line = suIn?.readLine() ?: throw IllegalStateException("SU EOF")
-                            if (line == "---END---") break
-                            if (line.startsWith("cpu ")) {
-                                statLine = line
-                            } else {
-                                val t = line.trim().toLongOrNull() ?: 0L
-                                val normalized = if (t > 1000) t / 1000 else t
-                                if (normalized in 1..130 && normalized > maxTempRaw) {
-                                    maxTempRaw = normalized
-                                }
-                            }
-                        }
-
-                        val cpuPct = calcCpu(statLine)
-                        val tempC = maxTempRaw.toInt()
-
-                        val rxNow = TrafficStats.getTotalRxBytes()
-                        val txNow = TrafficStats.getTotalTxBytes()
-                        val dtSec = ((now - prevTimeMs).coerceAtLeast(1L)) / 1000.0
-
-                        val downBps = if (rxNow >= prevRxBytes && prevRxBytes > 0) {
-                            ((rxNow - prevRxBytes) / dtSec).toLong()
-                        } else 0L
-
-                        val upBps = if (txNow >= prevTxBytes && prevTxBytes > 0) {
-                            ((txNow - prevTxBytes) / dtSec).toLong()
-                        } else 0L
-
-                        if (rxNow >= 0) prevRxBytes = rxNow
-                        if (txNow >= 0) prevTxBytes = txNow
-                        prevTimeMs = now
-
-                        val snapshot = synchronized(cpuHistory) {
-                            cpuHistory.removeFirst()
-                            cpuHistory.addLast(cpuPct)
-                            cpuHistory.toList()
-                        }
-
-                        val fullUpdate = (tick % 40 == 0) || forceFullUpdate
-                        if (forceFullUpdate) forceFullUpdate = false
-
-                        handler.post {
-                            renderRibbonToReusableBitmap(snapshot)
-                            if (overlayView != null) {
-                                updateOverlayView(cpuPct, tempC, downBps, upBps)
-                            }
-                            updateAppWidget(cpuPct, tempC, downBps, upBps, fullUpdate)
-                        }
-
-                        tick++
-                        val sleepMs = (250L - (System.currentTimeMillis() - now)).coerceAtLeast(20L)
-                        Thread.sleep(sleepMs)
-                    }
-                } catch (_: Exception) {
-                    closeSuShell()
-                    if (isRunning) {
-                        try { Thread.sleep(1000L) } catch (_: Exception) {}
-                    }
-                }
+                return false
             }
-            closeSuShell()
-        }
+        })
+        overlayView = view
+        overlayParams = params
+        windowManager?.addView(view, params)
     }
-
-    private fun renderRibbonToReusableBitmap(values: List<Int>) {
-        widgetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        if (values.size < 2) return
-
-        val width = widgetBitmap.width.toFloat()
-        val height = widgetBitmap.height.toFloat()
-        val topPad = 28f
-        val bottomPad = 6f
-        val usableHeight = height - topPad - bottomPad
-        val stepX = width / (values.size - 1)
-
-        graphPath.reset()
-        fillPath.reset()
-
-        fun getY(index: Int): Float {
-            val pct = values[index].coerceIn(0, 100)
-            return (height - bottomPad) - (pct / 100f) * usableHeight
-        }
-
-        var prevX = 0f
-        var prevY = getY(0)
-        graphPath.moveTo(prevX, prevY)
-        fillPath.moveTo(0f, height)
-        fillPath.lineTo(prevX, prevY)
-
-        for (i in 1 until values.size) {
-            val currX = i * stepX
-            val currY = getY(i)
-            val midX = (prevX + currX) / 2f
-            graphPath.cubicTo(midX, prevY, midX, currY, currX, currY)
-            fillPath.cubicTo(midX, prevY, midX, currY, currX, currY)
-            prevX = currX
-            prevY = currY
-        }
-
-        fillPath.lineTo(width, height)
-        fillPath.close()
-
-        widgetCanvas.drawPath(fillPath, fillPaint)
-        widgetCanvas.drawPath(graphPath, linePaint)
-    }
-
-    private fun calcCpu(line: String): Int {
-        if (!line.startsWith("cpu ")) return 0
-        val p = line.trim().split("\\s+".toRegex())
-        if (p.size < 5) return 0
-        val user = p[1].toLongOrNull() ?: 0L
-        val nice = p[2].toLongOrNull() ?: 0L
-        val sys = p[3].toLongOrNull() ?: 0L
-        val idle = p[4].toLongOrNull() ?: 0L
-        val iowait = p.getOrNull(5)?.toLongOrNull() ?: 0L
-        val idleAll = idle + iowait
-        val total = user + nice + sys + idleAll
-        val dTotal = total - prevTotal
-        val dIdle = idleAll - prevIdle
-        prevTotal = total
-        prevIdle = idleAll
-        return if (dTotal <= 0) 0 else (((dTotal - dIdle) * 100.0 / dTotal).toInt()).coerceIn(0, 100)
-    }
-
-    private fun formatSpeed(bytesPerSec: Long): String {
-        return when {
-            bytesPerSec >= 1_048_576 -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1_048_576.0)
-            bytesPerSec >= 1024 -> "${bytesPerSec / 1024} KB/s"
-            else -> "$bytesPerSec B/s"
-        }
-    }
-
-    private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long) {
-        val tempText = if (temp > 0) "$temp °C" else "-- °C"
-        val downText = "↓ ${formatSpeed(down)}"
-        val upText = "↑ ${formatSpeed(up)}"
-
-        overlayView?.let { v ->
-            v.findViewById<TextView>(R.id.txt_cpu)?.text = "CPU $cpu%"
-            v.findViewById<TextView>(R.id.txt_temp)?.text = tempText
-            v.findViewById<TextView>(R.id.txt_down)?.text = downText
-            v.findViewById<TextView>(R.id.txt_up)?.text = upText
-            v.findViewById<ImageView>(R.id.img_cpu_graph)?.setImageBitmap(widgetBitmap)
-        }
-    }
-
-    private fun updateAppWidget(cpu: Int, temp: Int, down: Long, up: Long, fullUpdate: Boolean) {
-        val manager = AppWidgetManager.getInstance(this)
-        val ids = manager.getAppWidgetIds(ComponentName(this, SysWidgetProvider::class.java))
-        if (ids.isEmpty()) return
-
-        val tempText = if (temp > 0) "$temp °C" else "-- °C"
-        val downText = "↓ ${formatSpeed(down)}"
-        val upText = "↑ ${formatSpeed(up)}"
-
-        val views = RemoteViews(packageName, R.layout.sys_widget_layout)
-        views.setTextViewText(R.id.txt_cpu, "CPU $cpu%")
-        views.setTextViewText(R.id.txt_temp, tempText)
-        views.setTextViewText(R.id.txt_down, downText)
-        views.setTextViewText(R.id.txt_up, upText)
-        views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
-
-        if (fullUpdate) {
-            SysWidgetProvider.attachClickRefresh(this, views)
-            manager.updateAppWidget(ids, views)
-        } else {
-            manager.partiallyUpdateAppWidget(ids, views)
-        }
-    }
-
-    override fun onDestroy() {
-        isRunning = false
-        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
-        removeOverlayWindow()
-        closeSuShell()
-        super.onDestroy()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-}
