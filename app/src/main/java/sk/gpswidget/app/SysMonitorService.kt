@@ -582,3 +582,5 @@ class SysMonitorService : Service() {
         closeSuShell()
         super.onDestroy()
     }
+    override fun onBind(intent: Intent?): IBinder? = null
+}
