@@ -1,5 +1,3 @@
-package sk.gpswidget.app
-
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -239,7 +238,6 @@ class SysMonitorService : Service() {
             y = customY
         }
 
-        // Umožní plynulé presúvanie okna prstom po celej obrazovke
         view.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
@@ -249,7 +247,6 @@ class SysMonitorService : Service() {
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        // Pri prvom dotyku prepočítame súradnice na TOP|START, aby ťahanie fungovalo prirodzene
                         if (params.gravity != (Gravity.TOP or Gravity.START)) {
                             val loc = IntArray(2)
                             v.getLocationOnScreen(loc)
@@ -273,11 +270,6 @@ class SysMonitorService : Service() {
                 }
                 return false
             }
-        })
-        overlayView = view
-        overlayParams = params
-        windowManager?.addView(view, params)
-    }
         })
 
         overlayView = view
@@ -313,7 +305,7 @@ class SysMonitorService : Service() {
             startForeground(
                 102,
                 notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
         } else {
             startForeground(102, notification)
