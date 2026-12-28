@@ -278,3 +278,318 @@ class SysMonitorService : Service() {
         overlayParams = params
         windowManager?.addView(view, params)
     }
+        })
+
+        overlayView = view
+        overlayParams = params
+        windowManager?.addView(view, params)
+    }
+
+    private fun removeOverlayWindow() {
+        overlayView?.let {
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
+        }
+        overlayView = null
+        overlayParams = null
+    }
+
+    private fun startForegroundNotification() {
+        val channelId = "sys_monitor_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(channelId, "System Monitor", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notification = builder.setContentTitle("System Monitor")
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                102,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(102, notification)
+        }
+    }
+
+    private fun openSuShell(): Boolean {
+        return try {
+            closeSuShell()
+            suProcess = Runtime.getRuntime().exec("su")
+            suOut = DataOutputStream(suProcess!!.outputStream)
+            suIn = BufferedReader(InputStreamReader(suProcess!!.inputStream))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun closeSuShell() {
+        try { suOut?.close() } catch (_: Exception) {}
+        try { suIn?.close() } catch (_: Exception) {}
+        try { suProcess?.destroyForcibly() } catch (_: Exception) {}
+        suOut = null
+        suIn = null
+        suProcess = null
+    }
+
+    private fun parseProcNetLine(line: String, acc: LongArray) {
+        val colonIdx = line.indexOf(':')
+        if (colonIdx <= 0) return
+        val iface = line.substring(0, colonIdx).trim()
+        if (iface == "lo" || iface.startsWith("dummy") || iface.startsWith("sit") || iface.startsWith("ip6tnl")) return
+        val nums = line.substring(colonIdx + 1).trim().split("\\s+".toRegex())
+        if (nums.size >= 9) {
+            acc[0] += nums[0].toLongOrNull() ?: 0L
+            acc[1] += nums[8].toLongOrNull() ?: 0L
+        }
+    }
+
+    private fun readLocalNetFallback(): Pair<Long, Long> {
+        val acc = longArrayOf(0L, 0L)
+        try {
+            File("/proc/net/dev").forEachLine { parseProcNetLine(it, acc) }
+        } catch (_: Exception) {}
+        if (acc[0] == 0L && acc[1] == 0L) {
+            val rx = TrafficStats.getTotalRxBytes()
+            val tx = TrafficStats.getTotalTxBytes()
+            if (rx > 0) acc[0] = rx
+            if (tx > 0) acc[1] = tx
+        }
+        return Pair(acc[0], acc[1])
+    }
+
+    private fun startLoop() {
+        workerThread = thread {
+            var tick = 0
+            val cmd = "head -n 1 /proc/stat; cat /sys/class/thermal/thermal_zone[0-3]/temp 2>/dev/null; echo ---NET---; cat /proc/net/dev 2>/dev/null; echo ---END---\n"
+
+            while (isRunning) {
+                if (!isScreenOn()) {
+                    try { Thread.sleep(1000L) } catch (_: Exception) {}
+                    continue
+                }
+
+                if (forceShellReset || suProcess == null) {
+                    forceShellReset = false
+                    if (!openSuShell()) {
+                        try { Thread.sleep(2000L) } catch (_: Exception) {}
+                        continue
+                    }
+                }
+
+                try {
+                    while (isRunning && !forceShellReset && isScreenOn()) {
+                        val now = System.currentTimeMillis()
+
+                        suOut?.writeBytes(cmd)
+                        suOut?.flush()
+
+                        var statLine = ""
+                        var maxTempRaw = 0L
+                        var readingNet = false
+                        val netAcc = longArrayOf(0L, 0L)
+
+                        while (true) {
+                            val line = suIn?.readLine() ?: throw IllegalStateException("SU EOF")
+                            if (line == "---END---") break
+                            if (line == "---NET---") {
+                                readingNet = true
+                                continue
+                            }
+                            if (!readingNet) {
+                                if (line.startsWith("cpu ")) {
+                                    statLine = line
+                                } else {
+                                    val t = line.trim().toLongOrNull() ?: 0L
+                                    val normalized = if (t > 1000) t / 1000 else t
+                                    if (normalized in 1..130 && normalized > maxTempRaw) {
+                                        maxTempRaw = normalized
+                                    }
+                                }
+                            } else {
+                                parseProcNetLine(line, netAcc)
+                            }
+                        }
+
+                        val cpuPct = calcCpu(statLine)
+                        val tempC = maxTempRaw.toInt()
+
+                        var rxNow = netAcc[0]
+                        var txNow = netAcc[1]
+                        if (rxNow == 0L && txNow == 0L) {
+                            val fb = readLocalNetFallback()
+                            rxNow = fb.first
+                            txNow = fb.second
+                        }
+
+                        val dtSec = ((now - prevTimeMs).coerceAtLeast(1L)) / 1000.0
+
+                        val downBps = if (rxNow >= prevRxBytes && prevRxBytes > 0) {
+                            ((rxNow - prevRxBytes) / dtSec).toLong()
+                        } else 0L
+
+                        val upBps = if (txNow >= prevTxBytes && prevTxBytes > 0) {
+                            ((txNow - prevTxBytes) / dtSec).toLong()
+                        } else 0L
+
+                        if (rxNow > 0) prevRxBytes = rxNow
+                        if (txNow > 0) prevTxBytes = txNow
+                        prevTimeMs = now
+
+                        val snapshot = synchronized(cpuHistory) {
+                            cpuHistory.removeFirst()
+                            cpuHistory.addLast(cpuPct)
+                            cpuHistory.toList()
+                        }
+
+                        val fullUpdate = (tick % 40 == 0) || forceFullUpdate
+                        if (forceFullUpdate) forceFullUpdate = false
+
+                        handler.post {
+                            renderRibbonToReusableBitmap(snapshot)
+                            if (overlayView != null) {
+                                updateOverlayView(cpuPct, tempC, downBps, upBps)
+                            }
+                            updateAppWidget(cpuPct, tempC, downBps, upBps, fullUpdate)
+                        }
+
+                        tick++
+                        val sleepMs = (250L - (System.currentTimeMillis() - now)).coerceAtLeast(20L)
+                        Thread.sleep(sleepMs)
+                    }
+                } catch (_: Exception) {
+                    closeSuShell()
+                    if (isRunning) {
+                        try { Thread.sleep(1000L) } catch (_: Exception) {}
+                    }
+                }
+            }
+            closeSuShell()
+        }
+    }
+
+    private fun renderRibbonToReusableBitmap(values: List<Int>) {
+        widgetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        if (values.size < 2) return
+
+        val width = widgetBitmap.width.toFloat()
+        val height = widgetBitmap.height.toFloat()
+        val topPad = 28f
+        val bottomPad = 6f
+        val usableHeight = height - topPad - bottomPad
+        val stepX = width / (values.size - 1)
+
+        graphPath.reset()
+        fillPath.reset()
+
+        fun getY(index: Int): Float {
+            val pct = values[index].coerceIn(0, 100)
+            return (height - bottomPad) - (pct / 100f) * usableHeight
+        }
+
+        var prevX = 0f
+        var prevY = getY(0)
+        graphPath.moveTo(prevX, prevY)
+        fillPath.moveTo(0f, height)
+        fillPath.lineTo(prevX, prevY)
+
+        for (i in 1 until values.size) {
+            val currX = i * stepX
+            val currY = getY(i)
+            val midX = (prevX + currX) / 2f
+            graphPath.cubicTo(midX, prevY, midX, currY, currX, currY)
+            fillPath.cubicTo(midX, prevY, midX, currY, currX, currY)
+            prevX = currX
+            prevY = currY
+        }
+
+        fillPath.lineTo(width, height)
+        fillPath.close()
+
+        widgetCanvas.drawPath(fillPath, fillPaint)
+        widgetCanvas.drawPath(graphPath, linePaint)
+    }
+
+    private fun calcCpu(line: String): Int {
+        if (!line.startsWith("cpu ")) return 0
+        val p = line.trim().split("\\s+".toRegex())
+        if (p.size < 5) return 0
+        val user = p[1].toLongOrNull() ?: 0L
+        val nice = p[2].toLongOrNull() ?: 0L
+        val sys = p[3].toLongOrNull() ?: 0L
+        val idle = p[4].toLongOrNull() ?: 0L
+        val iowait = p.getOrNull(5)?.toLongOrNull() ?: 0L
+        val idleAll = idle + iowait
+        val total = user + nice + sys + idleAll
+        val dTotal = total - prevTotal
+        val dIdle = idleAll - prevIdle
+        prevTotal = total
+        prevIdle = idleAll
+        return if (dTotal <= 0) 0 else (((dTotal - dIdle) * 100.0 / dTotal).toInt()).coerceIn(0, 100)
+    }
+
+    private fun formatSpeed(bytesPerSec: Long): String {
+        return when {
+            bytesPerSec >= 1_048_576 -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1_048_576.0)
+            bytesPerSec >= 1024 -> "${bytesPerSec / 1024} KB/s"
+            else -> "$bytesPerSec B/s"
+        }
+    }
+
+    private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long) {
+        val tempText = if (temp > 0) "$temp °C" else "-- °C"
+        val downText = "↓ ${formatSpeed(down)}"
+        val upText = "↑ ${formatSpeed(up)}"
+
+        overlayView?.let { v ->
+            v.findViewById<TextView>(R.id.txt_cpu)?.text = "CPU $cpu%"
+            v.findViewById<TextView>(R.id.txt_temp)?.text = tempText
+            v.findViewById<TextView>(R.id.txt_down)?.text = downText
+            v.findViewById<TextView>(R.id.txt_up)?.text = upText
+            v.findViewById<ImageView>(R.id.img_cpu_graph)?.setImageBitmap(widgetBitmap)
+        }
+    }
+
+    private fun updateAppWidget(cpu: Int, temp: Int, down: Long, up: Long, fullUpdate: Boolean) {
+        val manager = AppWidgetManager.getInstance(this)
+        val ids = manager.getAppWidgetIds(ComponentName(this, SysWidgetProvider::class.java))
+        if (ids.isEmpty()) return
+
+        val tempText = if (temp > 0) "$temp °C" else "-- °C"
+        val downText = "↓ ${formatSpeed(down)}"
+        val upText = "↑ ${formatSpeed(up)}"
+
+        val views = RemoteViews(packageName, R.layout.sys_widget_layout)
+        views.setTextViewText(R.id.txt_cpu, "CPU $cpu%")
+        views.setTextViewText(R.id.txt_temp, tempText)
+        views.setTextViewText(R.id.txt_down, downText)
+        views.setTextViewText(R.id.txt_up, upText)
+        views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
+
+        if (fullUpdate) {
+            SysWidgetProvider.attachClickRefresh(this, views)
+            manager.updateAppWidget(ids, views)
+        } else {
+            manager.partiallyUpdateAppWidget(ids, views)
+        }
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        removeOverlayWindow()
+        closeSuShell()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
