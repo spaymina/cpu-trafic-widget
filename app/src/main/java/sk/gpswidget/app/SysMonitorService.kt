@@ -1,3 +1,5 @@
+package sk.gpswidget.app
+
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -150,7 +152,6 @@ class SysMonitorService : Service() {
 
         return START_STICKY
     }
-
     private fun resetShellAndRestartLoop() {
         forceShellReset = true
         forceFullUpdate = true
@@ -332,7 +333,6 @@ class SysMonitorService : Service() {
         suIn = null
         suProcess = null
     }
-
     private fun parseProcNetLine(line: String, acc: LongArray) {
         val colonIdx = line.indexOf(':')
         if (colonIdx <= 0) return
@@ -582,6 +582,3 @@ class SysMonitorService : Service() {
         closeSuShell()
         super.onDestroy()
     }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-}
