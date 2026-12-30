@@ -630,7 +630,6 @@ class SysMonitorService : Service() {
             v.findViewById<TextView>(R.id.txt_down)?.text = downText
             v.findViewById<TextView>(R.id.txt_up)?.text = upText
             v.findViewById<ImageView>(R.id.img_cpu_graph)?.setImageBitmap(widgetBitmap)
-            v.findViewById<ImageView>(R.id.img_cpu_label)?.setImageBitmap(verticalCpuBitmap)
         }
     }
 
@@ -649,7 +648,6 @@ class SysMonitorService : Service() {
         views.setTextViewText(R.id.txt_down, downText)
         views.setTextViewText(R.id.txt_up, upText)
         views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
-        views.setImageViewBitmap(R.id.img_cpu_label, verticalCpuBitmap)
 
         SysWidgetProvider.attachClickRefresh(this, views)
         if (fullUpdate) {
