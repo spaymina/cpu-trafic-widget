@@ -82,6 +82,8 @@ class SysMonitorService : Service() {
     private var dispUpBps = 0L
     private var downHoldTicks = 0
     private var upHoldTicks = 0
+    private var dispCpuPct = 0
+    private var dispTempC = 0
 
     private val historySize = 28
     private val cpuHistory = LinkedList<Int>().apply { repeat(historySize) { add(2) } }
@@ -467,6 +469,10 @@ class SysMonitorService : Service() {
 
                         val cpuPct = calcCpu(statLine)
                         val tempC = maxTempRaw.toInt()
+                        if (tick % 4 == 0) {
+                            dispCpuPct = cpuPct
+                            dispTempC = tempC
+                        }
 
                         var rxNow = netAcc[0]
                         var txNow = netAcc[1]
@@ -525,9 +531,9 @@ class SysMonitorService : Service() {
                         handler.post {
                             renderRibbonToReusableBitmap(snapshot)
                             if (overlayView != null) {
-                                updateOverlayView(cpuPct, tempC, downBps, upBps)
+                                updateOverlayView(dispCpuPct, dispTempC, downBps, upBps)
                             }
-                            updateAppWidget(cpuPct, tempC, downBps, upBps, fullUpdate)
+                            updateAppWidget(dispCpuPct, dispTempC, downBps, upBps, fullUpdate)
                         }
 
                         tick++
@@ -620,12 +626,13 @@ class SysMonitorService : Service() {
     }
 
     private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long) {
+        val cpuText = if (cpu < 10) "\u2007$cpu%" else "$cpu%"
         val tempText = if (temp > 0) "$temp °C" else "-- °C"
         val downText = formatStyledSpeed("↓", down)
         val upText = formatStyledSpeed("↑", up)
 
         overlayView?.let { v ->
-            v.findViewById<TextView>(R.id.txt_cpu)?.text = "$cpu%"
+            v.findViewById<TextView>(R.id.txt_cpu)?.text = cpuText
             v.findViewById<TextView>(R.id.txt_temp)?.text = tempText
             v.findViewById<TextView>(R.id.txt_down)?.text = downText
             v.findViewById<TextView>(R.id.txt_up)?.text = upText
@@ -638,12 +645,13 @@ class SysMonitorService : Service() {
         val ids = manager.getAppWidgetIds(ComponentName(this, SysWidgetProvider::class.java))
         if (ids.isEmpty()) return
 
+        val cpuText = if (cpu < 10) "\u2007$cpu%" else "$cpu%"
         val tempText = if (temp > 0) "$temp °C" else "-- °C"
         val downText = formatStyledSpeed("↓", down)
         val upText = formatStyledSpeed("↑", up)
 
         val views = RemoteViews(packageName, R.layout.sys_widget_layout)
-        views.setTextViewText(R.id.txt_cpu, "$cpu%")
+        views.setTextViewText(R.id.txt_cpu, cpuText)
         views.setTextViewText(R.id.txt_temp, tempText)
         views.setTextViewText(R.id.txt_down, downText)
         views.setTextViewText(R.id.txt_up, upText)
