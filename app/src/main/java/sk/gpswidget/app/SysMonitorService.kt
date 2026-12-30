@@ -92,19 +92,24 @@ class SysMonitorService : Service() {
     private val fillPath = Path()
 
     private val verticalCpuBitmap: Bitmap by lazy {
-        val bmp = Bitmap.createBitmap(40, 96, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#94A3B8")
-            textSize = 44f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
+            textSize = 36f
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            letterSpacing = 0.25f
         }
-        c.save()
-        c.rotate(-90f, 24f, 54f)
+        val text = "CPU"
+        val textWidth = p.measureText(text).toInt().coerceAtLeast(10)
         val fm = p.fontMetrics
-        val yOffset = 54f - (fm.ascent + fm.descent) / 2f
-        c.drawText("CPU", 24f, yOffset, p)
+        val textHeight = (fm.descent - fm.ascent).toInt().coerceAtLeast(10)
+
+        // Po otočení o -90° sa šírka textu stane výškou obrázka a výška textu šírkou obrázka
+        val bmp = Bitmap.createBitmap(textHeight, textWidth, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.save()
+        c.translate(0f, textWidth.toFloat())
+        c.rotate(-90f)
+        c.drawText(text, 0f, -fm.ascent, p)
         c.restore()
         bmp
     }
