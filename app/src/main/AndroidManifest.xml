@@ -8,8 +8,18 @@
 
     <application
         android:allowBackup="true"
-        android:label="SysMonitor Widget"
+        android:label="CPU Trafic Mon"
         android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".SysMonitorService"
@@ -22,7 +32,8 @@
 
         <receiver
             android:name=".SysWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="CPU Trafic Mon">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
