@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.os.Build
 import android.widget.RemoteViews
 
@@ -30,16 +29,19 @@ class SysWidgetProvider : AppWidgetProvider() {
         }
 
         fun attachClickRefresh(context: Context, views: RemoteViews) {
-            val clickIntent = Intent(context, SysWidgetProvider::class.java).apply {
-                action = ACTION_FORCE_RESTART
+            val serviceIntent = Intent(context, SysMonitorService::class.java).apply {
+                putExtra("force_reset", true)
             }
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                201,
-                clickIntent,
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            // Celoplošná klikateľnosť – reaguje na dotyk kdekoľvek na widgete
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(context, 201, serviceIntent, flags)
+            } else {
+                PendingIntent.getService(context, 201, serviceIntent, flags)
+            }
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
         }
 
@@ -50,8 +52,6 @@ class SysWidgetProvider : AppWidgetProvider() {
 
             for (appWidgetId in appWidgetIds) {
                 val views = RemoteViews(context.packageName, R.layout.sys_widget_layout)
-                // Okamžité "bliknutie" pozadia a zobrazenie bodiek pre potvrdenie dotyku
-                views.setInt(R.id.widget_root, "setBackgroundColor", Color.parseColor("#6638BDF8"))
                 views.setTextViewText(R.id.txt_cpu, "...")
                 views.setTextViewText(R.id.txt_temp, "...")
                 attachClickRefresh(context, views)
