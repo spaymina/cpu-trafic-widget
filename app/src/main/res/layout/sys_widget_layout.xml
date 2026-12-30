@@ -28,9 +28,9 @@
 
             <ImageView
                 android:id="@+id/img_cpu_label"
-                android:layout_width="16dp"
-                android:layout_height="36dp"
-                android:scaleType="fitCenter" />
+                android:layout_width="18dp"
+                android:layout_height="46dp"
+                android:scaleType="fitXY" />
 
             <LinearLayout
                 android:layout_width="wrap_content"
