@@ -78,6 +78,11 @@ class SysMonitorService : Service() {
     private var prevTxBytes = 0L
     private var prevTimeMs = 0L
 
+    private var dispDownBps = 0L
+    private var dispUpBps = 0L
+    private var downHoldTicks = 0
+    private var upHoldTicks = 0
+
     private val historySize = 28
     private val cpuHistory = LinkedList<Int>().apply { repeat(historySize) { add(2) } }
 
@@ -87,11 +92,11 @@ class SysMonitorService : Service() {
     private val fillPath = Path()
 
     private val verticalCpuBitmap: Bitmap by lazy {
-        val bmp = Bitmap.createBitmap(48, 108, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(40, 96, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#94A3B8")
-            textSize = 30f
+            textSize = 44f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -468,13 +473,34 @@ class SysMonitorService : Service() {
 
                         val dtSec = ((now - prevTimeMs).coerceAtLeast(1L)) / 1000.0
 
-                        val downBps = if (rxNow >= prevRxBytes && prevRxBytes > 0) {
+                        val rawDownBps = if (rxNow >= prevRxBytes && prevRxBytes > 0) {
                             ((rxNow - prevRxBytes) / dtSec).toLong()
                         } else 0L
 
-                        val upBps = if (txNow >= prevTxBytes && prevTxBytes > 0) {
+                        val rawUpBps = if (txNow >= prevTxBytes && prevTxBytes > 0) {
                             ((txNow - prevTxBytes) / dtSec).toLong()
                         } else 0L
+
+                        if (rawDownBps >= dispDownBps) {
+                            dispDownBps = rawDownBps
+                            downHoldTicks = 4
+                        } else if (downHoldTicks > 0) {
+                            downHoldTicks--
+                        } else {
+                            dispDownBps = rawDownBps
+                        }
+
+                        if (rawUpBps >= dispUpBps) {
+                            dispUpBps = rawUpBps
+                            upHoldTicks = 4
+                        } else if (upHoldTicks > 0) {
+                            upHoldTicks--
+                        } else {
+                            dispUpBps = rawUpBps
+                        }
+
+                        val downBps = dispDownBps
+                        val upBps = dispUpBps
 
                         if (rxNow > 0) prevRxBytes = rxNow
                         if (txNow > 0) prevTxBytes = txNow
@@ -504,15 +530,16 @@ class SysMonitorService : Service() {
                         Thread.sleep(sleepMs)
                     }
                 } catch (_: Exception) {
-                    closeSuShell()
-                    if (isRunning) {
+                    if (myGen == workerGen) closeSuShell()
+                    if (isRunning && myGen == workerGen) {
                         try { Thread.sleep(1000L) } catch (_: Exception) {}
                     }
                 }
             }
-            closeSuShell()
+            if (myGen == workerGen) closeSuShell()
         }
     }
+
     private fun renderRibbonToReusableBitmap(values: List<Int>) {
         widgetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (values.size < 2) return
