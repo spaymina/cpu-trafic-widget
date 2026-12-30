@@ -44,13 +44,20 @@ jobs:
           name: "CPU Trafic widget ${{ steps.date.outputs.timestamp }}"
           path: "app/build/outputs/apk/debug/CPU_Trafic_widget_${{ steps.date.outputs.timestamp }}.apk"
 
+      - name: Clean old APKs from latest release
+        continue-on-error: true
+        run: |
+          gh release view latest --json assets --jq '.assets[].name' | xargs -r -I {} gh release delete-asset latest "{}" -y
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Publish APK Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: "CPU Trafic widget ${{ steps.date.outputs.timestamp }}"
           files: "app/build/outputs/apk/debug/CPU_Trafic_widget_${{ steps.date.outputs.timestamp }}.apk"
-          prune: true
+          overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
