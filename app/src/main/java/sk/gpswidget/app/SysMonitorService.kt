@@ -59,6 +59,8 @@ class SysMonitorService : Service() {
     @Volatile
     private var forceFullUpdate = false
     private var workerThread: Thread? = null
+    @Volatile
+    private var lastTickMs = 0L
 
     private var suProcess: Process? = null
     private var suOut: DataOutputStream? = null
@@ -141,6 +143,18 @@ class SysMonitorService : Service() {
         } else {
             registerReceiver(screenReceiver, filter)
         }
+
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                if (isRunning && isScreenOn() && lastTickMs > 0L) {
+                    val stuckMs = System.currentTimeMillis() - lastTickMs
+                    if (stuckMs > 3500L) {
+                        resetShellAndRestartLoop()
+                    }
+                }
+                handler.postDelayed(this, 3000L)
+            }
+        }, 3000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -187,11 +201,14 @@ class SysMonitorService : Service() {
         prevRxBytes = 0L
         prevTxBytes = 0L
         prevTimeMs = System.currentTimeMillis()
+        lastTickMs = System.currentTimeMillis()
 
+        val oldThread = workerThread
+        workerThread = null
         closeSuShell()
-        if (!isRunning || workerThread?.isAlive != true) {
-            startWorker()
-        }
+        try { oldThread?.interrupt() } catch (_: Exception) {}
+
+        startWorker()
     }
 
     private fun startWorker() {
@@ -200,6 +217,7 @@ class SysMonitorService : Service() {
         prevRxBytes = 0L
         prevTxBytes = 0L
         prevTimeMs = System.currentTimeMillis()
+        lastTickMs = System.currentTimeMillis()
         startLoop()
     }
 
@@ -299,7 +317,6 @@ class SysMonitorService : Service() {
         overlayParams = params
         windowManager?.addView(view, params)
     }
-
     private fun removeOverlayWindow() {
         overlayView?.let {
             try { windowManager?.removeView(it) } catch (_: Exception) {}
@@ -469,6 +486,8 @@ class SysMonitorService : Service() {
                         val fullUpdate = (tick % 40 == 0) || forceFullUpdate
                         if (forceFullUpdate) forceFullUpdate = false
 
+                        lastTickMs = System.currentTimeMillis()
+
                         handler.post {
                             renderRibbonToReusableBitmap(snapshot)
                             if (overlayView != null) {
@@ -597,8 +616,8 @@ class SysMonitorService : Service() {
         views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
         views.setImageViewBitmap(R.id.img_cpu_label, verticalCpuBitmap)
 
+        SysWidgetProvider.attachClickRefresh(this, views)
         if (fullUpdate) {
-            SysWidgetProvider.attachClickRefresh(this, views)
             manager.updateAppWidget(ids, views)
         } else {
             manager.partiallyUpdateAppWidget(ids, views)
