@@ -61,6 +61,8 @@ class SysMonitorService : Service() {
     private var workerThread: Thread? = null
     @Volatile
     private var lastTickMs = 0L
+    @Volatile
+    private var workerGen = 0
 
     private var suProcess: Process? = null
     private var suOut: DataOutputStream? = null
@@ -212,13 +214,14 @@ class SysMonitorService : Service() {
     }
 
     private fun startWorker() {
+        workerGen++
         isRunning = true
         forceShellReset = false
         prevRxBytes = 0L
         prevTxBytes = 0L
         prevTimeMs = System.currentTimeMillis()
         lastTickMs = System.currentTimeMillis()
-        startLoop()
+        startLoop(workerGen)
     }
 
     private fun isScreenOn(): Boolean {
@@ -399,12 +402,12 @@ class SysMonitorService : Service() {
         return Pair(acc[0], acc[1])
     }
 
-    private fun startLoop() {
+    private fun startLoop(myGen: Int) {
         workerThread = thread {
             var tick = 0
             val cmd = "head -n 1 /proc/stat; cat /sys/class/thermal/thermal_zone[0-3]/temp 2>/dev/null; echo ---NET---; cat /proc/net/dev 2>/dev/null; echo ---END---\n"
 
-            while (isRunning) {
+            while (isRunning && myGen == workerGen) {
                 if (!isScreenOn()) {
                     try { Thread.sleep(1000L) } catch (_: Exception) {}
                     continue
@@ -419,8 +422,7 @@ class SysMonitorService : Service() {
                 }
 
                 try {
-                    while (isRunning && !forceShellReset && isScreenOn()) {
-                        val now = System.currentTimeMillis()
+                    while (isRunning && !forceShellReset && isScreenOn() && myGen == workerGen) {
 
                         suOut?.writeBytes(cmd)
                         suOut?.flush()
