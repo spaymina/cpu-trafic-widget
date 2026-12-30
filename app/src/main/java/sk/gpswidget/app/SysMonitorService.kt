@@ -21,6 +21,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.net.TrafficStats
 import android.os.Build
 import android.os.Handler
@@ -28,6 +29,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -78,6 +82,24 @@ class SysMonitorService : Service() {
     private val graphPath = Path()
     private val fillPath = Path()
 
+    private val verticalCpuBitmap: Bitmap by lazy {
+        val bmp = Bitmap.createBitmap(48, 108, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#94A3B8")
+            textSize = 30f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        c.save()
+        c.rotate(-90f, 24f, 54f)
+        val fm = p.fontMetrics
+        val yOffset = 54f - (fm.ascent + fm.descent) / 2f
+        c.drawText("CPU", 24f, yOffset, p)
+        c.restore()
+        bmp
+    }
+
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3.5f
@@ -100,7 +122,6 @@ class SysMonitorService : Service() {
             Shader.TileMode.CLAMP
         )
     }
-
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_ON || intent?.action == Intent.ACTION_USER_PRESENT) {
@@ -152,6 +173,7 @@ class SysMonitorService : Service() {
 
         return START_STICKY
     }
+
     private fun resetShellAndRestartLoop() {
         forceShellReset = true
         forceFullUpdate = true
@@ -333,6 +355,7 @@ class SysMonitorService : Service() {
         suIn = null
         suProcess = null
     }
+
     private fun parseProcNetLine(line: String, acc: LongArray) {
         val colonIdx = line.indexOf(':')
         if (colonIdx <= 0) return
@@ -468,7 +491,6 @@ class SysMonitorService : Service() {
             closeSuShell()
         }
     }
-
     private fun renderRibbonToReusableBitmap(values: List<Int>) {
         widgetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (values.size < 2) return
@@ -529,25 +551,32 @@ class SysMonitorService : Service() {
         return if (dTotal <= 0) 0 else (((dTotal - dIdle) * 100.0 / dTotal).toInt()).coerceIn(0, 100)
     }
 
-    private fun formatSpeed(bytesPerSec: Long): String {
-        return when {
-            bytesPerSec >= 1_048_576 -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1_048_576.0)
-            bytesPerSec >= 1024 -> "${bytesPerSec / 1024} KB/s"
-            else -> "$bytesPerSec B/s"
+    private fun formatStyledSpeed(arrow: String, bytesPerSec: Long): CharSequence {
+        val (numStr, unitStr) = when {
+            bytesPerSec >= 1_048_576 -> Pair(String.format(Locale.US, "%.1f", bytesPerSec / 1_048_576.0), "MB/s")
+            bytesPerSec >= 1024 -> Pair("${bytesPerSec / 1024}", "KB/s")
+            else -> Pair("$bytesPerSec", "B/s")
+        }
+        val full = "$arrow $numStr $unitStr"
+        return SpannableString(full).apply {
+            setSpan(RelativeSizeSpan(0.60f), 0, arrow.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val unitStart = full.length - unitStr.length
+            setSpan(RelativeSizeSpan(0.55f), unitStart, full.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
     private fun updateOverlayView(cpu: Int, temp: Int, down: Long, up: Long) {
         val tempText = if (temp > 0) "$temp °C" else "-- °C"
-        val downText = "↓ ${formatSpeed(down)}"
-        val upText = "↑ ${formatSpeed(up)}"
+        val downText = formatStyledSpeed("↓", down)
+        val upText = formatStyledSpeed("↑", up)
 
         overlayView?.let { v ->
-            v.findViewById<TextView>(R.id.txt_cpu)?.text = "CPU $cpu%"
+            v.findViewById<TextView>(R.id.txt_cpu)?.text = "$cpu%"
             v.findViewById<TextView>(R.id.txt_temp)?.text = tempText
             v.findViewById<TextView>(R.id.txt_down)?.text = downText
             v.findViewById<TextView>(R.id.txt_up)?.text = upText
             v.findViewById<ImageView>(R.id.img_cpu_graph)?.setImageBitmap(widgetBitmap)
+            v.findViewById<ImageView>(R.id.img_cpu_label)?.setImageBitmap(verticalCpuBitmap)
         }
     }
 
@@ -557,15 +586,16 @@ class SysMonitorService : Service() {
         if (ids.isEmpty()) return
 
         val tempText = if (temp > 0) "$temp °C" else "-- °C"
-        val downText = "↓ ${formatSpeed(down)}"
-        val upText = "↑ ${formatSpeed(up)}"
+        val downText = formatStyledSpeed("↓", down)
+        val upText = formatStyledSpeed("↑", up)
 
         val views = RemoteViews(packageName, R.layout.sys_widget_layout)
-        views.setTextViewText(R.id.txt_cpu, "CPU $cpu%")
+        views.setTextViewText(R.id.txt_cpu, "$cpu%")
         views.setTextViewText(R.id.txt_temp, tempText)
         views.setTextViewText(R.id.txt_down, downText)
         views.setTextViewText(R.id.txt_up, upText)
         views.setImageViewBitmap(R.id.img_cpu_graph, widgetBitmap)
+        views.setImageViewBitmap(R.id.img_cpu_label, verticalCpuBitmap)
 
         if (fullUpdate) {
             SysWidgetProvider.attachClickRefresh(this, views)
