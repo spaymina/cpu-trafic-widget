@@ -423,6 +423,7 @@ class SysMonitorService : Service() {
 
                 try {
                     while (isRunning && !forceShellReset && isScreenOn() && myGen == workerGen) {
+                        val now = System.currentTimeMillis()
 
                         suOut?.writeBytes(cmd)
                         suOut?.flush()
